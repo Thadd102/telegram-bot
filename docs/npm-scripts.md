@@ -94,6 +94,11 @@ never authenticate against anything. `BOT_TOKEN` and `TELEGRAM_CHAT_ID` become
 required as soon as a script actually delivers to Telegram: `npm run dev`,
 `npm run start`, and `npm run replay -- --send`.
 
+**End-to-end smoke script.** `node scripts/e2e-smoke.mjs` exercises the mock RPC,
+poller and fake notifier end to end against temporary state files. It is offline
+and credential-free, and CI runs it in every build matrix leg (Node 20, 22 and 24),
+not only Node 22.
+
 **Audit file location.** `npm run audit` and `npm run audit:check` default to
 `./data/audit.jsonl` and take an explicit path through `--file`. The
 `AUDIT_FILE` environment variable configures where the *bot* writes the audit
