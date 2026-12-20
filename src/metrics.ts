@@ -88,6 +88,29 @@ import {
   RpcLatencyHistogram,
   type RpcLatencySnapshot,
 } from "./stellar/metrics.js";
+import {
+  DECODE_OUTCOMES,
+  DECODE_SOURCES,
+  DecodeOutcomeStats,
+  type DecodeOutcome,
+  type DecodeOutcomeCounts,
+  type DecodeOutcomeSnapshot,
+  type DecodeSource,
+  getDecodeOutcomeStats,
+  renderDecodeOutcomePrometheusLines,
+} from "./stellar/decode-stats.js";
+
+export {
+  DECODE_OUTCOMES,
+  DECODE_SOURCES,
+  DecodeOutcomeStats,
+  type DecodeOutcome,
+  type DecodeOutcomeCounts,
+  type DecodeOutcomeSnapshot,
+  type DecodeSource,
+  getDecodeOutcomeStats,
+  renderDecodeOutcomePrometheusLines,
+};
 
 // ── Metric types ──────────────────────────────────────────────────────────────
 
@@ -215,6 +238,9 @@ export interface MetricsRegistry {
 
   /** Return any non-fatal warning from loading or persisting the reset marker. */
   resetMarkerWarning(): string | undefined;
+
+  /** Return a snapshot of bounded Soroban event decode outcome counters. */
+  decodeOutcomes(): DecodeOutcomeSnapshot;
 
   /** Register a custom counter with validated Prometheus label keys. */
   registerLabeledCounter(
@@ -672,6 +698,13 @@ export function createMetrics(options?: MetricsOptions): MetricsRegistry {
       ),
     );
 
+    lines.push(
+      ...renderDecodeOutcomePrometheusLines(
+        `${METRICS_PREFIX}decode_outcomes_total`,
+        "Total Soroban event decode outcomes by bounded source and outcome.",
+      ),
+    );
+
     // Prometheus text format requires a trailing newline.
     return lines.join("\n") + "\n";
   }
@@ -860,6 +893,9 @@ export function createMetrics(options?: MetricsOptions): MetricsRegistry {
     },
     resetMarkerWarning(): string | undefined {
       return activeResetMarkerWarning;
+    },
+    decodeOutcomes(): DecodeOutcomeSnapshot {
+      return getDecodeOutcomeStats();
     },
     recordNotificationAge,
     serviceLevel,
