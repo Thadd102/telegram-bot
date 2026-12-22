@@ -91,6 +91,8 @@ Soroban RPC `getEvents` pagination and cursor resumption can return overlapping 
 When `notify()` sends a formatted event to Telegram (`sendMessage`), `sendWithRetry` ([`src/poller.ts`](../src/poller.ts#L1562-L1651)) wraps each call with:
 
 - **Per-attempt timeout**: `withTimeout` aborts stalled calls after `sendTimeoutMs` (`TELEGRAM_SEND_TIMEOUT_MS`, default `10_000ms` in [`src/config.ts`](../src/config.ts#L636-L640); fallback `DEFAULT_SEND_TIMEOUT_MS = 15_000ms` in [`src/poller.ts`](../src/poller.ts#L78)).
+- **Retry budget**: Up to `DEFAULT_MAX_SEND_RETRIES = 3` retries (`4` total attempts) ([`src/poller.ts`](../src/poller.ts#L74), [`src/poller.ts`](../src/poller.ts#L1579)).
+- **Backoff & rate-limit handling**: Honors bounded Telegram HTTP 429 `Retry-After` / `parameters.retry_after` delays (`parseBoundedRetryAfterMs`, rejecting malformed or extreme values above `DEFAULT_MAX_RETRY_AFTER_MS = 60_000ms` in `createNotifier` and `MAX_RETRY_AFTER_MS = 3_600_000ms` in `poller.ts`), or falls back to exponential backoff (`1000ms` -> `2000ms` -> `4000ms`, capped at `SEND_BACKOFF_MAX_MS = 10_000ms`) ([`src/notifications/notifier.ts`](../src/notifications/notifier.ts), [`src/poller.ts`](../src/poller.ts)). `createNotifier` enforces per-route pacing via `createRoutePacer` so a flood cooldown on one `chatId` does not block unrelated routes.
 - **Retry budget**: Up to `DEFAULT_MAX_SEND_RETRIES = 3` retries (`4` total attempts) ([`src/poller.ts`](../src/poller.ts#L74), [`src/poller.ts`](../src/poller.ts#L1579)). Permanent Telegram errors classified by `classifyPermanentSendError` (`BOT_BLOCKED` for 403 bot-blocked, `CHAT_NOT_FOUND` for 400 chat-not-found, exported via `PERMANENT_SEND_ERROR_CODES`) bypass the transient retry loop immediately ([`src/notifications/notifier.ts`](../src/notifications/notifier.ts)).
 - **Backoff & rate-limit handling**: Honors Telegram HTTP 429 `Retry-After` / `parameters.retry_after` headers (capped at `MAX_RETRY_AFTER_MS = 3_600_000ms` / 1 hour) or falls back to exponential backoff (`1000ms` -> `2000ms` -> `4000ms`, capped at `SEND_BACKOFF_MAX_MS = 10_000ms`) ([`src/poller.ts`](../src/poller.ts#L75-L77), [`src/poller.ts`](../src/poller.ts#L857-L905)).
 - **Bounded global send concurrency**: `createNotifier` shares a single `SendLimiter` across all destination routes (`market`, `squad`, and default chat), capping concurrent `bot.api.sendMessage` calls at `DEFAULT_MAX_CONCURRENT_SENDS` (`4`, configurable via `NotifierOptions.maxConcurrentSends` or a shared `NotifierOptions.limiter`). On shutdown, `notify.shutdown("drain")` rejects new sends and waits for queued + in-flight sends to finish, while `notify.shutdown("cancel")` deterministically rejects queued sends with `SendLimiterClosedError` and waits for in-flight sends to settle ([`src/notifications/notifier.ts`](../src/notifications/notifier.ts)).
@@ -203,6 +205,7 @@ A single poll cycle executes four distinct phases ([`src/poller.ts`](../src/poll
 | **20** | **Single-cycle burst exceeds `MAX_NOTIFICATIONS_PER_CYCLE` (default `20`)** | First `20` notifications for the target are sent; remaining events in that target's scan batch are skipped (`eventsSkipped++`, `notification_cap_reached`); cursor still advances to `scan.lastCursor`. | First `MAX_NOTIFICATIONS_PER_CYCLE` events: **delivered**.<br>Overflow events in the same scan batch: **missed (dropped)**. | [`src/poller.ts`](../src/poller.ts#L1725-L1760), [`src/poller.ts`](../src/poller.ts#L2214-L2233)<br>Test: `"Caps notifications per cycle and skips overflow without failing"` ([`tests/poller_resilience.test.mjs`](../tests/poller_resilience.test.mjs#L222-L260)) |
 | **21** | **Contract backlog spans more than `EVENT_MAX_PAGES` (`20` pages $\times$ `200` events = `4,000` raw events)** | `paginatedGetEvents` stops at 20 pages (`truncated = true`), returns `lastCursor` of page 20, notifies up to `MAX_NOTIFICATIONS_PER_CYCLE` for that slice, saves page 20's cursor, and continues from page 21 on the next poll cycle. | Events beyond page 20 are **delayed** to subsequent cycles (subject to per-cycle `MAX_NOTIFICATIONS_PER_CYCLE` cap on each cycle). | [`src/stellar/events.ts`](../src/stellar/events.ts#L45-L51), [`src/stellar/events.ts`](../src/stellar/events.ts#L275-L278), [`src/poller.ts`](../src/poller.ts#L2180-L2189)<br>Test: `"Walks multi-page event streams and resumes from the final cursor"` ([`tests/cursor-restart.test.mjs`](../tests/cursor-restart.test.mjs#L117-L154)) |
 | **22** | **Second bot instance started against the same `CURSOR_FILE`** | `acquireInstanceLock` checks `${CURSOR_FILE}.lock`. If locking PID is alive (`isProcessAlive`), startup throws `InstanceLockError` before reading or writing `CURSOR_FILE`. If locking PID died (`SIGKILL`), stale lock is stolen cleanly. | **Prevented (no concurrent double-delivery)**; stale lock after `SIGKILL` recovers automatically. | [`src/instanceLock.ts`](../src/instanceLock.ts#L103-L169), [`src/poller.ts`](../src/poller.ts#L2415-L2429)<br>Tests: `"blocks a second instance while the first holds the lock"`, `"steals a stale lock left behind by a dead PID"`, `"poller refuses to start when another instance holds the cursor lock"` ([`tests/instance-lock.test.mjs`](../tests/instance-lock.test.mjs#L33-L113)) |
+| **22a** | **SIGINT / SIGTERM arrives after the instance lock is held but before the full shutdown handlers are installed** | Minimal SIGINT/SIGTERM handlers installed inside `poller.start()` as soon as `acquireInstanceLock` succeeds. On signal they release the lock (async, awaited) and exit with the POSIX forced-signal code. `index.ts` calls `poller.detachEarlySignalHandlers()` before installing its full drain handlers. Any throw during post-lock startup also releases the lock before propagating. | **No lock file left behind.** Next start acquires the lock cleanly instead of refusing against a stale PID. | [`src/poller.ts`](../src/poller.ts#L4298-L4458), [`src/index.ts`](../src/index.ts#L474-L487)<br>Tests: `"early SIGTERM after lock acquisition releases the instance lock"`, `"early SIGINT after lock acquisition releases the instance lock"`, `"detachEarlySignalHandlers removes the early handler so it does not fire"` ([`tests/poller-early-signal-lock.test.mjs`](../tests/poller-early-signal-lock.test.mjs)) |
 | **23** | **Process crashes mid-way through delivering a multi-page digest across destinations** | `FileDigestDeliveryStore` persists `intent` before sending each page and `confirmed` after. On restart, `recoverMultiPageDigest` skips confirmed pages (avoiding duplicates), reports unconfirmed intents as uncertain sends, and resumes delivering remaining unattempted pages. | **No duplicate delivery of confirmed pages**; uncertain sends surfaced and reported explicitly. | [`src/notifications/schedule.ts`](../src/notifications/schedule.ts#L330-L790), [`src/notifications/digest-grouping.ts`](../src/notifications/digest-grouping.ts#L80-L160)<br>Tests: `"recovery after restart: avoids resending confirmed pages while reporting uncertain sends"` ([`tests/digest-recovery.test.mjs`](../tests/digest-recovery.test.mjs)) |
 
 ---
@@ -235,6 +238,7 @@ A single poll cycle executes four distinct phases ([`src/poller.ts`](../src/poll
 - [`tests/cursor-backup.test.mjs`](../tests/cursor-backup.test.mjs) — Atomic `.tmp` write-then-rename and `.bak` backup preservation
 - [`tests/shutdown.test.mjs`](../tests/shutdown.test.mjs) — Graceful shutdown mid-RPC read, mid-`notify()` batch abort, and shutdown timeout dirty-cursor flush
 - [`tests/instance-lock.test.mjs`](../tests/instance-lock.test.mjs) — Single-instance lock enforcement and dead-PID stale lock recovery
+- [`tests/poller-early-signal-lock.test.mjs`](../tests/poller-early-signal-lock.test.mjs) — Early SIGINT/SIGTERM handlers release the instance lock when a signal arrives during startup, before the full shutdown path is wired
 
 ---
 
@@ -284,3 +288,63 @@ const report = await buildDeliveryReport({
 [`tests/delivery-report.test.mjs`](../tests/delivery-report.test.mjs) covers read-only
 guarantee, UNRESOLVED\_INTENT detection, settled-intent clean state, ORPHANED\_INDEX
 detection, mixed inconsistencies, and both-files-absent boundary.
+## Telegram Send Timeout: Unknown Outcome vs Confirmed Rejection
+
+When the HTTP call to Telegram's `sendMessage` endpoint times out, the notification may
+already have been received by Telegram — the client simply did not get the response back.
+This is an **unknown outcome**, fundamentally different from a confirmed rejection (a 4xx
+error means Telegram definitively refused the message).
+
+### Classification
+
+`isTimeoutError(err)` in `src/notifications/format.ts` (re-exported from
+`src/notifications/notifier.ts`) returns `true` for `AbortError`, `TimeoutError`,
+`ETIMEDOUT`/`ECONNRESET`/`UND_ERR_*` codes, and messages matching `/timed?\s?out/i`. All
+other errors — rate limits (429), auth failures (401), entity-parse errors (400), and
+unknown-chat errors — are **confirmed rejections**: Telegram returned a response.
+
+### Recovery signal in the send journal
+
+The send journal records three line kinds:
+
+| Kind | When written | Meaning |
+|---|---|---|
+| `intent` | Before `sendMessage` is called | Notification is about to be sent |
+| `done` | After `sendMessage` succeeds | Delivery confirmed |
+| `timeout` | When `sendMessage` times out | Outcome unknown — Telegram may have accepted it |
+
+A `timeout` line for an `id` that has no matching `done` is a **confirmed-unknown outcome**.
+`loadUnknownOutcomes()` returns exactly these pending intents — a subset of `loadPending()`
+that recovery tooling can treat differently from plain crash-recovery intents.
+
+### notifier.ts: onTimeout callback
+
+`SendExtra.onTimeout?: (err: unknown) => void` is called by `createNotifier` when
+`isTimeoutError(err)` is true before the error propagates. Callers that maintain a send
+journal can use this to call `journal.recordTimeout(id)` and flag the pending intent as a
+confirmed-unknown outcome:
+
+```typescript
+await notifier(text, source, {
+  onTimeout: (err) => {
+    void journal.recordTimeout(eventId, err instanceof Error ? err.message : String(err));
+  },
+});
+```
+
+The callback must not re-throw. It never claims exactly-once delivery and never suppresses
+the original error (the send still fails and the poller still parks the notification in the
+DLQ for later replay).
+
+### compaction behaviour
+
+`compact()` preserves `timeout` lines for unresolved intents and drops `timeout` lines for
+settled intents (those with a matching `done`), so the unknown-outcome signal survives
+compaction cycles.
+
+### Tests
+
+[`tests/send-timeout-outcome.test.mjs`](../tests/send-timeout-outcome.test.mjs) covers
+`recordTimeout`, `loadUnknownOutcomes`, compaction of timeout lines, the `onTimeout`
+callback in the notifier, non-timeout errors, callback-throws-but-error-propagates, and
+the `isTimeoutError` re-export.

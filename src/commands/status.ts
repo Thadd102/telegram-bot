@@ -6,12 +6,14 @@
 
 import { performance } from "node:perf_hooks";
 
-import { escapeMd, formatLastEvent } from "../notifications/format.js";
+import {
+  escapeMd,
+  formatLastEvent,
+} from "../notifications/format.js";
 import { networkLabel, type BotConfig } from "../config.js";
 import { chainClockLabel } from "../health.js";
 import { formatFeatureFlags } from "../notifications/featureFlags.js";
 import type { PollerStatus } from "../poller.js";
-import { redactDestination } from "../redact.js";
 import { defineCommand } from "./registry.js";
 import { TELEGRAM_OPTIONS } from "./runtime.js";
 
@@ -29,14 +31,8 @@ function cursorPreview(cursor: string | null): string {
   return compact.length <= 24 ? compact : `${compact.slice(0, 23)}…`;
 }
 
-/**
- * Describes a Telegram destination for operator diagnostics without exposing
- * the chat identifier. Separate topics within the same chat are distinguished
- * by a short, non-reversible fingerprint; the chat and topic ids are never
- * printed in full.
- */
-export function routeLabel(route: { chatId: string | number; topicId?: number | null }): string {
-  return redactDestination(route.chatId, route.topicId ?? null);
+function escapeCodeSpan(text: string): string {
+  return text.replace(/[\\`]/g, "\\$&");
 }
 
 export function statusMessage(
@@ -53,7 +49,7 @@ export function statusMessage(
         : "stopped";
 
   const lines: string[] = [
-    `*Status* — ${lifecycle} on Stellar ${networkLabel(config)}`,
+    `*Status* — ${lifecycle} on Stellar ${escapeMd(networkLabel(config))}`,
     `Channel preview: ${config.channelPreviewMode ? "enabled" : "disabled"}`,
     "",
     `Chain tip: ${status.latestLedger ?? "unknown"}`,
@@ -93,7 +89,7 @@ export function statusMessage(
 
   for (const target of status.targets) {
     lines.push(
-      `· mimir\\-${target.source} \\(${escapeMd(target.version ?? "v1")}\\) \`${target.contractId}\``,
+      `· mimir\\-${escapeMd(target.source)} \\(${escapeMd(target.version ?? "v1")}\\) \`${escapeCodeSpan(target.contractId)}\``,
       `  last event ledger: ${target.lastEventLedger ?? "none seen"}`,
       `  cursor: \`${cursorPreview(target.cursor)}\``,
     );
@@ -140,10 +136,10 @@ export function statusMessage(
 }
 
 export function lastEventMessage(config: BotConfig, status: PollerStatus): string {
-  const lines = [`*Last observed events* — Stellar ${networkLabel(config)}`, ""];
+  const lines = [`*Last observed events* — Stellar ${escapeMd(networkLabel(config))}`, ""];
 
   for (const target of status.targets) {
-    lines.push(`*mimir\\-${target.source}*`);
+    lines.push(`*mimir\\-${escapeMd(target.source)}*`);
     if (!target.lastEvent) {
       lines.push("No event has been observed since this process started\\.", "");
       continue;

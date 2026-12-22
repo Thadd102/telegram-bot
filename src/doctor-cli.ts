@@ -10,10 +10,17 @@ import { execSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { parse as parseDotenv } from "dotenv";
 
-import { EXIT_ERROR, EXIT_OK } from "./exitCodes.js";
+import {
+  CliUsageError,
+  EXIT_ERROR,
+  EXIT_OK,
+  exitCodeForCliError,
+  formatCliError,
+  isDirectExecution,
+} from "./cli.js";
 import { LOG_FORMATS, Logger, type LogFormat } from "./logger.js";
 import { redactText, registerSecret } from "./redact.js";
 import { MOCK_BOT_TOKEN } from "./stellar/mock-constants.js";
@@ -61,6 +68,92 @@ export interface DoctorOptions {
    * the check is exercisable without a real git repository.
    */
   sourceFiles?: string[];
+  logFormats?: readonly LogFormat[];
+  redactionProbes?: readonly RedactionProbe[];
+}
+
+export function defaultRedactionProbes(): RedactionProbe[] {
+  const registeredSecret = ["mimir-probe-", "registered-secret-01"].join("");
+  const botToken = ["123456789:", "AAFakeProbeTokenValue0123456789"].join("");
+  const stellarSeed = `S${"A".repeat(55)}`;
+  const userinfoSecret = ["probe", "pass", "123456"].join("");
+  const querySecret = ["probe", "query", "secret98765"].join("");
+  const bearerSecret = ["probe", "Bearer", "TokenValue12345"].join("");
+  const kvSecret = ["probe", "Kv", "SecretValue98765"].join("");
+
+  return [
+    { field: "registered_secret", value: registeredSecret, register: true },
+    { field: "bot_token", value: botToken },
+    { field: "stellar_seed", value: stellarSeed },
+    {
+      field: "rpc_url_userinfo",
+      value: `https://probeuser:${userinfoSecret}@rpc.example.invalid`,
+      canary: userinfoSecret,
+    },
+    {
+      field: "rpc_url_query",
+      value: `https://rpc.example.invalid/soroban${["?", "api_key", "="].join("")}${querySecret}`,
+      canary: querySecret,
+    },
+    {
+      field: "bearer_token",
+      value: `Bearer ${bearerSecret}`,
+      canary: bearerSecret,
+    },
+    {
+      field: "env_kv_secret",
+      value: `BOT_SECRET=${kvSecret}`,
+      canary: kvSecret,
+    },
+  ];
+}
+
+export function runRedactionSelfCheck(options: RedactionSelfCheckOptions = {}): CheckResult {
+  const formats = options.formats && options.formats.length > 0 ? options.formats : LOG_FORMATS;
+  const probes = options.probes ?? defaultRedactionProbes();
+  const leakedFields = new Set<string>();
+  const registeredSecrets = probes.filter((probe) => probe.register).map((probe) => probe.value);
+
+  for (const format of formats) {
+    const captured: string[] = [];
+    Logger.runWithConfig(
+      {
+        level: "debug",
+        format,
+        secrets: registeredSecrets,
+        sink: (_level, line) => {
+          captured.push(line);
+        },
+      },
+      () => {
+        for (const probe of probes) {
+          captured.length = 0;
+          Logger.info("doctor", `redaction self-check ${probe.field}=${probe.value}`, {
+            [probe.field]: probe.value,
+            nested: { [probe.field]: probe.value },
+          });
+          const canary = probe.canary ?? probe.value;
+          if (canary.length > 0 && captured.some((line) => line.includes(canary))) {
+            leakedFields.add(probe.field);
+          }
+        }
+      },
+    );
+  }
+
+  if (leakedFields.size > 0) {
+    return {
+      name: "redaction-policy",
+      status: "FAIL",
+      message: `Redaction policy self-check failed; leaked fields: ${[...leakedFields].join(", ")}`,
+    };
+  }
+
+  return {
+    name: "redaction-policy",
+    status: "OK",
+    message: `Redaction policy self-check passed (${probes.length} probes across ${formats.join(", ")} log formats)`,
+  };
 }
 
 export function parseSemver(v: string): [number, number, number] | null {
@@ -397,6 +490,13 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
     }
   }
 
+  // 7. Redaction policy self-check across all configured log formats
+  checks.push(
+    runRedactionSelfCheck({
+      formats: options.logFormats,
+      probes: options.redactionProbes,
+    }),
+  );
   // 7. Case-insensitive source-file collision check
   {
     let trackedFiles: string[];
@@ -444,7 +544,31 @@ export function formatCheckLine(check: CheckResult): string {
   return redactText(`${tag} ${check.message}`);
 }
 
+export const DOCTOR_USAGE = "usage: npm run doctor [--help]";
+
+export interface DoctorCliArgs {
+  help: boolean;
+}
+
+/** Parse doctor CLI flags. Unknown flags are usage errors (EXIT_USAGE). */
+export function parseDoctorArgs(argv: readonly string[] = process.argv.slice(2)): DoctorCliArgs {
+  let help = false;
+  for (const arg of argv) {
+    if (arg === "--help" || arg === "-h") {
+      help = true;
+      continue;
+    }
+    throw new CliUsageError(`unknown option: ${arg}`, { usage: DOCTOR_USAGE });
+  }
+  return { help };
+}
+
 async function main(): Promise<void> {
+  const args = parseDoctorArgs();
+  if (args.help) {
+    console.log(DOCTOR_USAGE);
+    process.exit(EXIT_OK);
+  }
   const report = await runDoctor();
   for (const check of report.checks) {
     console.log(formatCheckLine(check));
@@ -452,10 +576,9 @@ async function main(): Promise<void> {
   process.exit(report.ok ? EXIT_OK : EXIT_ERROR);
 }
 
-const invokedPath = process.argv[1];
-if (invokedPath && import.meta.url === pathToFileURL(path.resolve(invokedPath)).href) {
+if (isDirectExecution(import.meta.url)) {
   main().catch((err: unknown) => {
-    console.error(`[doctor] unexpected error: ${err instanceof Error ? err.message : String(err)}`);
-    process.exit(EXIT_ERROR);
+    console.error(formatCliError(err, "doctor"));
+    process.exit(exitCodeForCliError(err, EXIT_ERROR));
   });
 }

@@ -14,19 +14,25 @@ const PUBLIC_LINES = [
   "/menu — Show navigation menu",
   "/status — Last\\-seen ledger and watched contracts",
   "/events — Recent observed contract events",
+  "/activity — Activity summary for retained events",
+  "/claim — Recent events for a claim",
   "/contracts — Contract ids and explorer links",
   "/filters — Active notification filters and routing",
   "/health — Health assessment and operational readiness",
   "/preview — Preview channel notification formatting",
+  "/categories — Observed claim categories and counts",
   "/stats — Notification and RPC counters with process uptime",
+  "/follow — Subscribe this chat to a market or squad ref",
+  "/unfollow — Remove a follow subscription",
+  "/follows — List active follow subscriptions for this chat",
 ];
 const ALL_LINES = [
-  ...PUBLIC_LINES.slice(0, 5),
+  ...PUBLIC_LINES.slice(0, 8),
   "/audit — Operator only: audit report \\(redacted, bounded\\)",
-  ...PUBLIC_LINES.slice(4, 7),
+  ...PUBLIC_LINES.slice(8, 14),
   "/pause — Operator only: pause new scans",
   "/resume — Operator only: resume polling now",
-  ...PUBLIC_LINES.slice(7),
+  ...PUBLIC_LINES.slice(14),
 ];
 
 function fixture(operatorTelegramUserId) {
@@ -63,7 +69,14 @@ for (const operatorId of [null, "42"]) {
       );
       assert.equal(menus[1].some(({ command }) => command === "audit"), true);
     }
-    assert.equal(handlers.size, 12, "disabled operator handlers still enforce authorization");
+    for (const menu of menus) {
+      for (const { command, description } of menu) {
+        assert.ok(handlers.has(command), `${command} has a handler`);
+        assert.ok(description.length >= 1 && description.length <= 256);
+      }
+    }
+    // The three hidden operator tools are registered even when omitted from the menu.
+    assert.equal(handlers.size, ALL_LINES.length + 3, "disabled operator handlers still enforce authorization");
   });
 }
 

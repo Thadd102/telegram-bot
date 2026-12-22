@@ -219,8 +219,8 @@ test("AUDIT_CLI_HINT is a non-empty string mentioning npm run audit", () => {
 
 // ── COMMAND_DESCRIPTIONS ─────────────────────────────────────────────────────
 
-test("COMMAND_DESCRIPTIONS has every registered command with a non-empty description", () => {
-  const required = ["start", "help", "status", "audit", "contracts", "health", "preview", "stats", "pause", "resume"];
+test("COMMAND_DESCRIPTIONS has all eleven commands with non-empty descriptions", () => {
+  const required = ["start", "help", "status", "audit", "contracts", "health", "preview", "categories", "stats", "pause", "resume"];
   for (const cmd of required) {
     assert.ok(cmd in COMMAND_DESCRIPTIONS, `missing command: ${cmd}`);
     assert.ok(COMMAND_DESCRIPTIONS[cmd].length > 0, `empty description for: ${cmd}`);
@@ -419,7 +419,7 @@ test("NOTIFICATION_MD.fallbackEvent omits tx link when txPart is empty", () => {
 
 test("NOTIFICATION_MD.previewModePrefix is a MarkdownV2 prefix string", () => {
   assert.ok(NOTIFICATION_MD.previewModePrefix.startsWith("🧪"));
-  assert.ok(NOTIFICATION_MD.previewModePrefix.includes("[PREVIEW MODE]"));
+  assert.ok(NOTIFICATION_MD.previewModePrefix.includes("\\[PREVIEW MODE\\]"));
 });
 
 test("NOTIFICATION_MD.channelPreviewMarket and channelPreviewSquad are distinct MarkdownV2 headers", () => {

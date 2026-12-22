@@ -10,11 +10,14 @@
 | `/menu` | Show navigation menu | No | Yes |
 | `/status` | Last-seen ledger and watched contracts | No | Yes |
 | `/events` | Recent observed contract events | No | Yes |
+| `/activity` | Activity summary for retained events | No | Yes |
+| `/claim` | Recent events for a claim | No | Yes |
 | `/audit` | Operator only: audit report (redacted, bounded) | Yes | No |
 | `/contracts` | Contract ids and explorer links | No | Yes |
 | `/filters` | Active notification filters and routing | No | No |
 | `/health` | Health assessment and operational readiness | No | Yes |
 | `/preview` | Preview channel notification formatting | No | Yes |
+| `/categories` | Observed claim categories and counts | No | Yes |
 | `/stats` | Notification and RPC counters with process uptime | No | Yes |
 | `/pause` | Operator only: pause new scans | Yes | No |
 | `/resume` | Operator only: resume polling now | Yes | No |

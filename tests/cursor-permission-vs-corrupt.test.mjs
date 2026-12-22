@@ -84,7 +84,9 @@ test("poller preserves cursor file on directory permission failure and surfaces 
     });
 
     await poller.start();
-    poller.stop();
+    // Drain any in-flight cycle before restoring directory permissions, so a
+    // late cursor write cannot land after the permission check below.
+    await poller.shutdown({ timeoutMs: 5_000 });
 
     const st = poller.status();
     assert.equal(st.cursorLoadError?.kind, "permission");
@@ -98,7 +100,7 @@ test("poller preserves cursor file on directory permission failure and surfaces 
     assert.equal(await readFile(cursorFile, "utf8"), validBody);
   } finally {
     await chmod(cursorDir, 0o755).catch(() => {});
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -137,7 +139,7 @@ test("poller distinguishes corrupt JSON (CURSOR_CORRUPT_JSON) from operational I
     assert.equal(corruptStatus.cursorLoadError?.kind, "corrupt");
     assert.equal(corruptStatus.cursorLoadError?.code, "CURSOR_CORRUPT_JSON");
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -152,9 +154,14 @@ test("cursor-cli differentiates permission failures from corrupt JSON and preser
 
   try {
     await mkdir(protectedDir, { recursive: true });
+    // One target: restore refuses an empty backup before it would reach the write.
     await writeFile(
       cursorFile,
-      JSON.stringify({ version: 1, updatedAt: "2026-10-01T00:00:00.000Z", targets: {} }),
+      JSON.stringify({
+        version: 1,
+        updatedAt: "2026-10-01T00:00:00.000Z",
+        targets: { market: { cursor: "123-0", lastEventLedger: 100 } },
+      }),
       "utf8",
     );
     await writeFile(corruptFile, "{not json", "utf8");
@@ -190,6 +197,6 @@ test("cursor-cli differentiates permission failures from corrupt JSON and preser
     );
   } finally {
     await chmod(protectedDir, 0o755).catch(() => {});
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });

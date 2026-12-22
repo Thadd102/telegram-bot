@@ -26,12 +26,15 @@ import {
   CALLBACK_PAUSE_CANCEL,
   CALLBACK_PAUSE_CONFIRM,
   chatAllowed,
+  commandArgumentAllowed,
   commandMenus,
   commandMetadata,
   isCommandForAnotherBot,
   isOperator,
   operatorAllowed,
   registeredCommands,
+  validateCommandCatalogue,
+  visibleCommandMetadata,
   type CommandDeps,
   type CommandModule,
 } from "./commands/index.js";
@@ -71,12 +74,19 @@ export {
   checkCommandArgumentLength,
   commandArgumentTooLongMessage,
   isChatAllowed,
+  isCommandForAnotherBot,
   isOperator,
   type CommandArgumentCheck,
 } from "./commands/runtime.js";
 export {
   aboutMessage,
+  activityCommand,
+  activityWindow,
   categoriesMessage,
+  eventsMessage,
+  eventsPage,
+  resolveActivityEvents,
+  toActivityEvent,
   helpMessage,
   contractsMessage,
   healthMessage,
@@ -292,8 +302,8 @@ export function registerCommandHandlers(bot: Bot | CommandRegistrar, deps: BotDe
   if (typeof registrar.on === "function") {
     registerUnknownCommandFallback(
       registrar as Required<Pick<CommandRegistrar, "on">>,
-      deps.config,
-      modules.map(({ command }) => command),
+      deps,
+      new Set(modules.map(({ command }) => command)),
     );
   }
 }
@@ -330,9 +340,17 @@ async function dispatch(
  */
 function registerUnknownCommandFallback(
   bot: Required<Pick<CommandRegistrar, "on">>,
-  config: BotConfig,
-  knownCommandNames: readonly string[],
+  deps: BotDeps,
+  knownCommandNames: ReadonlySet<string>,
 ): void {
+  // Recognise every registered command, but suggest only what this user's menu advertises.
+  const { config } = deps;
+  const visible = visibleCommandMetadata(config, deps);
+  const operatorSuggestions = visible.map(({ command }) => command);
+  const publicSuggestions = visible
+    .filter(({ operatorOnly }) => !operatorOnly)
+    .map(({ command }) => command);
+
   bot.on("message:entities:bot_command", async (ctx: Context) => {
     if (ctx.chat?.type !== "private") return;
 
@@ -352,13 +370,18 @@ function registerUnknownCommandFallback(
     if (isCommandForAnotherBot(ctx)) return;
 
     // Already handled by a known-command handler — do nothing.
-    if (knownCommandNames.includes(cmdName)) return;
+    if (knownCommandNames.has(cmdName)) return;
+
+    // grammy matches case-sensitively. Correct casing only for advertised commands.
+    const candidates = isOperator(ctx, config) ? operatorSuggestions : publicSuggestions;
+    const normalized = cmdName.toLowerCase();
+    if (knownCommandNames.has(normalized) && !candidates.includes(normalized)) return;
 
     // Rate-limit: one hint per chat per HINT_COOLDOWN_MS.
     const chatId = ctx.chat.id;
     if (!canSendHint(chatId)) return;
 
-    const reply = unknownCommandReply(cmdName, closestCommand(cmdName, knownCommandNames));
+    const reply = unknownCommandReply(cmdName, closestCommand(cmdName, candidates), config.locale);
     try {
       await ctx.reply(reply);
       recordHint(chatId);
@@ -379,11 +402,36 @@ export function createBot(deps: BotDeps): Bot {
   // It is deliberately not re-litigated here: `createBot` is also the entry
   // point for tests and embedders that never speak to Telegram, and a
   // placeholder token must not stop them building a bot.
-  const bot = new Bot(deps.config.botToken, clientOptions);
-
+  const bot = new Bot(
+    deps.config.botToken,
+    deps.botInfo !== undefined
+      ? { botInfo: deps.botInfo, ...clientOptions }
+      : clientOptions,
+  );
   registerCommandHandlers(bot, deps);
   registerCallbackHandlers(bot, deps);
   registerBroadcastHandlers(bot, deps);
+
+  // grammy rethrows handler errors by default, which would take the process
+  // with it. Keep Telegram/RPC error text bounded and redact known secrets.
+  bot.catch((err) => {
+    if (err.ctx?.callbackQuery) {
+      console.error(
+        formatCallbackErrorLog({
+          ctx: err.ctx,
+          action: "callback_query",
+          prefix: "[bot] handler error",
+          error: err.error,
+          secrets: [deps.config.botToken],
+        }),
+      );
+      return;
+    }
+    console.error(
+      `[bot] handler error on update ${err.ctx.update.update_id}: ` +
+        safeErrorMessage(err.error, [deps.config.botToken]),
+    );
+  });
 
   return bot;
 }
@@ -391,11 +439,43 @@ export function createBot(deps: BotDeps): Bot {
 // Notifier moved to src/notifications/notifier.ts — re-exported here so all
 // existing imports from "bot.js" keep resolving without modification.
 export {
+  classifyPermanentSendError,
   createNotifier,
+  createRoutePacer,
+  DEFAULT_MAX_RETRY_AFTER_MS,
+  isBotBlockedError,
+  isChatNotFoundError,
+  createSendLimiter,
+  DEFAULT_MAX_CONCURRENT_SENDS,
+  extractMessageId,
+  InvalidDeliveryResultError,
   isMarkdownParseError,
+  isForumTopicClosed,
+  notifierDiagnostics,
   notifierSkips,
+  parseBoundedRetryAfterMs,
+  type NotifierOptions,
+  type RetryAfterParseResult,
+  type RoutePacer,
+  type RoutePacerOptions,
+  PERMANENT_SEND_ERROR_CODES,
+  type PermanentSendErrorReason,
+  SendLimiterClosedError,
+  type Notifier,
+  type NotifierRetryOptions,
+  resetNotifierDiagnostics,
+  type ParseFallbackDiagnostic,
   type SendExtra,
+  type SendLimiter,
+  type SendLimiterOptions,
+  type SendLimiterShutdownMode,
+  type SendLimiterStats,
 } from "./notifications/notifier.js";
+export {
+  verifyRoutes,
+  type NotificationRoute,
+  type VerifyRoutesOptions,
+} from "./notifications/verify-routes.js";
 
 /**
  * Register Telegram's autocompletion menus.
